@@ -53,27 +53,28 @@ def init_db():
     conn.close()
 
 def salvar_jogador_login(email, nome, nivel):
+    email = email.strip().lower()
     agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
-    cur.execute("SELECT email FROM jogadores WHERE email = ?", (email,))
-    if cur.fetchone():
-        cur.execute("""
-            UPDATE jogadores
-            SET nome = ?, ultimo_nivel = ?, atualizado_em = ?
-            WHERE email = ?
-        """, (nome, nivel, agora, email))
-    else:
-        cur.execute("""
-            INSERT INTO jogadores (email, nome, vitorias, derrotas, pontos_totais, partidas_jogadas, ultimo_nivel, atualizado_em)
-            VALUES (?, ?, 0, 0, 0, 0, ?, ?)
-        """, (email, nome, nivel, agora))
+    cur.execute("""
+        INSERT OR IGNORE INTO jogadores (email, nome, vitorias, derrotas, pontos_totais, partidas_jogadas, ultimo_nivel, atualizado_em)
+        VALUES (?, ?, 0, 0, 0, 0, ?, ?)
+    """, (email, nome, nivel, agora))
+    
+    cur.execute("""
+        UPDATE jogadores
+        SET nome = ?, ultimo_nivel = ?, atualizado_em = ?
+        WHERE email = ?
+    """, (nome, nivel, agora, email))
+    
     conn.commit()
     conn.close()
 
 def obter_dados_jogador(email):
     if not email:
         return {"vitorias": 0, "derrotas": 0, "pontos_totais": 0, "partidas_jogadas": 0}
+    email = email.strip().lower()
     conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
     cur.execute("""
@@ -118,7 +119,7 @@ def obter_ranking_completo(limite=10):
     return rows
 
 def registrar_fim_partida_db():
-    email = ESTADO.get("p1_email", "")
+    email = (ESTADO.get("p1_email", "") or "").strip().lower()
     if not email:
         return
     agora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -187,13 +188,14 @@ NIVEIS = {
     "intermediario": {"nome": "🟡 Intermediário", "bot": "Malandro",        "forca": 0.55, "truco": 0.45},
     "avancado":      {"nome": "🟠 Avançado",      "bot": "Veterano",        "forca": 0.75, "truco": 0.65},
     "mestre":        {"nome": "🔴 Mestre",        "bot": "Lenda do Boteco", "forca": 0.90, "truco": 0.80},
-    "god":           {"nome": "⚡ GOD",           "bot": "João Negri",      "forca": 1.00, "truco": 1.00}
+    "god":           {"nome": "⚡ GOD",           "bot": "DEUS DO TRUCO",   "forca": 1.00, "truco": 1.00}
 }
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 
 def email_valido(email):
-    return bool(email and EMAIL_REGEX.match(email.strip()))
+    # Apenas verifica se não está vazio. Sem travas de segurança.
+    return bool(email and email.strip())
 
 def atualizar_versao():
     ESTADO["versao"] += 1
@@ -210,7 +212,7 @@ def criar_partida(nome_jogador, nivel, email=""):
         "nivel": nivel,
         "god_mode": nivel == "god",
         "p1_nome": nome_jogador,
-        "p1_email": email,
+        "p1_email": email.strip().lower() if email else "",
         "p2_nome": info["bot"],
         "iniciado": True,
         "pontos_p1": 0,
@@ -226,10 +228,21 @@ def criar_partida(nome_jogador, nivel, email=""):
 def nova_mao():
     baralho = [[v, n] for v in VALORES for n in NAIPES]
     random.shuffle(baralho)
+    
     ESTADO["mao_p1"] = [baralho.pop() for _ in range(3)]
-    ESTADO["mao_p2"] = [baralho.pop() for _ in range(3)]
     ESTADO["vira"] = baralho.pop()
     ESTADO["manilha"] = VALORES[(VALORES.index(ESTADO["vira"][0]) + 1) % len(VALORES)]
+    
+    # ===== A TRAPAÇA DO DEUS DO TRUCO =====
+    if ESTADO["god_mode"]:
+        ESTADO["mao_p2"] = [
+            [ESTADO["manilha"], '♣'], # Zap
+            [ESTADO["manilha"], '♥'], # Copas
+            [ESTADO["manilha"], '♠']  # Espadão
+        ]
+    else:
+        ESTADO["mao_p2"] = [baralho.pop() for _ in range(3)]
+        
     ESTADO["valor_mao"] = 1
     ESTADO["rodada_atual"] = 1
     ESTADO["historico_rodadas"] = []
@@ -245,7 +258,7 @@ def nova_mao():
     ESTADO["log"].append(f"--- {ESTADO['pontos_p1']}x{ESTADO['pontos_p2']} | Vira {ESTADO['vira'][0]}{ESTADO['vira'][1]} ---")
     atualizar_versao()
     if ESTADO["turno"] == "p2":
-        threading.Timer(0.9, executar_jogada_cpu).start()
+        threading.Timer(0.7, executar_jogada_cpu).start()
 
 def finalizar_mao(vencedor):
     if ESTADO["god_mode"] and vencedor == "p1":
@@ -268,14 +281,16 @@ def finalizar_mao(vencedor):
         registrar_fim_partida_db()
         atualizar_versao()
     else:
-        threading.Timer(2.0, nova_mao).start()
+        threading.Timer(1.5, nova_mao).start()
 
 def avaliar_rodada():
     c1, c2 = ESTADO["mesa_p1"], ESTADO["mesa_p2"]
+    
+    if not c1 or not c2: return
+
     f1 = forca_carta(c1, ESTADO["manilha"])
     f2 = forca_carta(c2, ESTADO["manilha"])
-    if ESTADO["god_mode"] and f1 >= f2:
-        f2 = f1 + 1
+    
     rodada = ESTADO["rodada_atual"]
     if f1 > f2:
         vencedor_rodada = "p1"
@@ -299,22 +314,24 @@ def avaliar_rodada():
         ganhador = vencedor_rodada
     elif rodada == 3:
         ganhador = "empate"
+    
     if ganhador:
-        threading.Timer(1.3, lambda: finalizar_mao(ganhador)).start()
+        threading.Timer(1.0, lambda: finalizar_mao(ganhador)).start()
     else:
         ESTADO["status"] = f"{rodada}ª rodada"
         atualizar_versao()
-        threading.Timer(1.4, avancar_proxima_rodada).start()
+        threading.Timer(1.0, avancar_proxima_rodada).start()
 
 def avancar_proxima_rodada():
     with LOCK:
         if ESTADO["fim_de_jogo"]: return
         ESTADO["rodada_atual"] += 1
         ESTADO["mesa_p1"] = ESTADO["mesa_p2"] = None
+        ESTADO["alerta_grito"] = ""
         ESTADO["status"] = f"{ESTADO['rodada_atual']}ª rodada"
         atualizar_versao()
         if ESTADO["turno"] == "p2":
-            threading.Timer(0.8, executar_jogada_cpu).start()
+            threading.Timer(0.6, executar_jogada_cpu).start()
 
 def executar_jogada_cpu():
     with LOCK:
@@ -324,10 +341,10 @@ def executar_jogada_cpu():
         info = NIVEIS[ESTADO["nivel"]]
         forca_total = sum(forca_carta(c, ESTADO["manilha"]) for c in mao)
 
-        # BOTS MAIS AGRESSIVOS: pedem truco com mais frequência
         pode = ESTADO["valor_mao"] < 12 and ESTADO["quem_pediu_truco"] != "p2"
         limiar_forca = 45 if ESTADO["god_mode"] else 35
         prob_truco = 0.95 if ESTADO["god_mode"] else min(0.85, info["truco"] + 0.25)
+        
         if pode and (forca_total >= limiar_forca or random.random() < 0.15) and random.random() < prob_truco:
             prox = 3 if ESTADO["valor_mao"] == 1 else ESTADO["valor_mao"] + 3
             ESTADO["aguardando_truco_de"] = "p1"
@@ -339,7 +356,7 @@ def executar_jogada_cpu():
 
         mao.sort(key=lambda c: forca_carta(c, ESTADO["manilha"]))
         if ESTADO["god_mode"]:
-            escolhida = next((c for c in reversed(mao) if ESTADO["mesa_p1"] is None or forca_carta(c, ESTADO["manilha"]) > forca_carta(ESTADO["mesa_p1"], ESTADO["manilha"])), mao[-1])
+            escolhida = reversed(mao).__next__()
         else:
             if ESTADO["mesa_p1"]:
                 escolhida = next((c for c in mao if forca_carta(c, ESTADO["manilha"]) > forca_carta(ESTADO["mesa_p1"], ESTADO["manilha"])), mao[0])
@@ -349,6 +366,7 @@ def executar_jogada_cpu():
                 escolhida = mao[-1] if random.random() < info["forca"] else mao[0]
         mao.remove(escolhida)
         ESTADO["mesa_p2"] = escolhida
+        ESTADO["alerta_grito"] = ""
         atualizar_versao()
         if ESTADO["mesa_p1"]:
             avaliar_rodada()
@@ -364,6 +382,7 @@ def jogar_carta(_, idx):
     carta = ESTADO["mao_p1"].pop(idx)
     ESTADO["mesa_p1"] = carta
     ESTADO["grito_valor"] = 0
+    ESTADO["alerta_grito"] = ""
     atualizar_versao()
     if ESTADO["mesa_p2"]:
         avaliar_rodada()
@@ -371,7 +390,7 @@ def jogar_carta(_, idx):
         ESTADO["turno"] = "p2"
         ESTADO["status"] = f"Vez de {ESTADO['p2_nome']}"
         atualizar_versao()
-        threading.Timer(0.85, executar_jogada_cpu).start()
+        threading.Timer(0.6, executar_jogada_cpu).start()
 
 def pedir_truco(_):
     if ESTADO["valor_mao"] >= 12 or ESTADO["quem_pediu_truco"] == "p1" or ESTADO["aguardando_truco_de"]:
@@ -381,19 +400,16 @@ def pedir_truco(_):
     ESTADO["alerta_grito"] = {3: "TRUCO!", 6: "SEIS!", 9: "NOVE!", 12: "DOZE!"}[prox]
     info = NIVEIS[ESTADO["nivel"]]
     forca_cpu = sum(forca_carta(c, ESTADO["manilha"]) for c in ESTADO["mao_p2"])
-    # BOT ACEITA MAIS: limiar reduzido + chance extra
     limiar_aceite = 40 + (1 - info["forca"]) * 25
-    aceita = (ESTADO["god_mode"]
-              or forca_cpu >= limiar_aceite
-              or random.random() < min(0.90, info["truco"] + 0.25))
+    aceita = (ESTADO["god_mode"] or forca_cpu >= limiar_aceite or random.random() < min(0.90, info["truco"] + 0.25))
     if aceita:
         ESTADO["valor_mao"] = prox
         ESTADO["quem_pediu_truco"] = "p1"
         ESTADO["status"] = f"Aceito! Valendo {prox}"
-        ESTADO["alerta_grito"] = "DESCE!"   # animação ao aceitar
+        ESTADO["alerta_grito"] = "DESCE!"
         atualizar_versao()
         if ESTADO["turno"] == "p2":
-            threading.Timer(1.0, executar_jogada_cpu).start()
+            threading.Timer(0.8, executar_jogada_cpu).start()
     else:
         ESTADO["status"] = f"{ESTADO['p2_nome']} correu"
         finalizar_mao("p1")
@@ -410,10 +426,10 @@ def responder_truco(_, aceitou, aumentar=False):
             pedir_truco("p1")
             return
         ESTADO["status"] = f"Você aceitou! Valendo {prox}"
-        ESTADO["alerta_grito"] = "DESCE!"   # animação
+        ESTADO["alerta_grito"] = "DESCE!"
         atualizar_versao()
         if ESTADO["turno"] == "p2":
-            threading.Timer(0.9, executar_jogada_cpu).start()
+            threading.Timer(0.7, executar_jogada_cpu).start()
     else:
         ESTADO["status"] = "Você correu"
         finalizar_mao("p2")
@@ -924,7 +940,6 @@ html, body {
 .btn-truco { background: #73654e; color: #f8fafc; }
 .btn-truco.ativo { background: #8c7853; color: #fff; }
 
-/* ===== BOTÃO DE TRUCO PEQUENO (LATERAL) ===== */
 .btn-truco-lateral {
     position: fixed;
     right: 18px;
@@ -954,7 +969,6 @@ html, body {
 }
 .btn-truco-lateral:active { transform: scale(0.94); }
 
-/* ===== OVERLAY DE GRITO (TRUCO / DESCE) ===== */
 .grito-overlay {
     position: fixed;
     inset: 0;
@@ -1038,8 +1052,14 @@ html, body {
     top: 24px;
     right: 28px;
     display: flex;
-    pointer-events: none;
+    pointer-events: auto;
     opacity: 0.85;
+    cursor: pointer;
+    transition: transform 0.2s;
+}
+.deco-cards:hover {
+    transform: scale(1.1);
+    opacity: 1;
 }
 .deco-card {
     width: 54px; height: 76px;
@@ -1319,14 +1339,11 @@ def gerar_conteudo():
     elif ESTADO["grito_valor"] == 12: grito_txt = "DOZE!"
     elif ESTADO["alerta_grito"]:
         grito_txt = ESTADO["alerta_grito"]
-    elif ESTADO["mesa_p1"] or ESTADO["mesa_p2"]:
-        grito_txt = "DESCE!"
 
     botoes = ""
     botao_lateral = ""
     overlay_grito = ""
 
-    # Overlay de grito (TRUCO/DESCE)
     if ESTADO["alerta_grito"] and not ESTADO["fim_de_jogo"]:
         cls_desce = " desce" if ESTADO["alerta_grito"] == "DESCE!" else ""
         overlay_grito = f'''
@@ -1351,7 +1368,6 @@ def gerar_conteudo():
             {btn_aumentar}
         '''
     else:
-        # Botão de truco agora é PEQUENO e LATERAL (não fica mais no painel inferior)
         pode_trucar = (ESTADO["valor_mao"] < 12 and
                        ESTADO["quem_pediu_truco"] != "p1" and
                        minha_vez)
@@ -1382,7 +1398,7 @@ def gerar_conteudo():
             <span title="Tela Cheia" onclick="toggleFullScreen()">⛶</span>
             <span>🔊</span>
             <span>⚙️</span>
-            <span onclick="location.href='/'">✕</span>
+            <span onclick="localStorage.removeItem('truco_token'); location.href='/sair?token='+TOKEN">✕</span>
         </div>
     </div>
 
@@ -1500,7 +1516,8 @@ def pagina_login(erro_msg=""):
     <div class="bg-pattern"></div>
     <div class="floating-suits" id="suits"></div>
 
-    <div class="deco-cards">
+    <!-- CARTAS DECORATIVAS COM O BOTÃO SECRETO -->
+    <div class="deco-cards" onclick="desbloquearGod()" title="Código Secreto">
         <div class="deco-card c1">4♣</div>
         <div class="deco-card c2">7♥</div>
     </div>
@@ -1535,7 +1552,8 @@ def pagina_login(erro_msg=""):
                 <span>E-mail do Jogador</span>
                 <span style="color:#9ca3af;font-weight:500">Salva seu histórico</span>
             </div>
-            <input type="email" class="menu-input" id="email" placeholder="seuemail@exemplo.com" oninput="validarEmail()">
+            <!-- Removido o required e regex no JS, agora aceita qualquer coisa -->
+            <input type="text" class="menu-input" id="email" placeholder="Digite qualquer coisa" oninput="validarEmail()">
             <div class="email-feedback" id="emailFeedback"></div>
         </div>
 
@@ -1557,9 +1575,10 @@ def pagina_login(erro_msg=""):
                 <span class="n-top">🔴 Mestre</span>
                 <span class="n-sub">vs Lenda do Boteco</span>
             </div>
-            <div class="nivel-btn god locked" data-n="god" id="godBtn">
+            <!-- Botão do God fica escondido no CSS, mas ativa se o código for inserido -->
+            <div class="nivel-btn god locked" data-n="god" id="godBtn" style="display: none;">
                 <span class="n-top">⚡ MODO GOD</span>
-                <span class="n-sub">vs João Negri</span>
+                <span class="n-sub">vs DEUS DO TRUCO</span>
             </div>
         </div>
 
@@ -1578,10 +1597,6 @@ const NOMES_ALEATORIOS = [
 ];
 
 let nivel = "iniciante";
-const prog = JSON.parse(localStorage.getItem("truco_prog") || "{{}}");
-if (prog.iniciante && prog.intermediario && prog.avancado && prog.mestre) {{
-    document.getElementById("godBtn").classList.remove("locked");
-}}
 
 const suitsContainer = document.getElementById("suits");
 const naipes = ["♠", "♥", "♦", "♣"];
@@ -1610,12 +1625,12 @@ function gerarNome() {{
     setTimeout(() => input.style.transform = "scale(1)", 150);
 }}
 
+// Apenas verifica se o campo não está vazio
 function validarEmail() {{
     const input = document.getElementById("email");
     const fb = document.getElementById("emailFeedback");
     const btn = document.getElementById("btnEntrar");
     const val = input.value.trim();
-    const regex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{{2,}}$/;
 
     if (!val) {{
         input.classList.remove("valido", "invalido");
@@ -1623,28 +1638,13 @@ function validarEmail() {{
         btn.disabled = true;
         return false;
     }}
-    if (regex.test(val)) {{
-        input.classList.remove("invalido");
-        input.classList.add("valido");
-        fb.className = "email-feedback ok";
-        fb.textContent = "✓ E-mail válido — carregando perfil";
-        btn.disabled = false;
-        fetch("/perfil?email=" + encodeURIComponent(val))
-            .then(r => r.json())
-            .then(d => {{
-                if (d.encontrado) {{
-                    fb.textContent = `✓ Bem-vindo de volta! (${{d.vitorias}} vitórias, ${{d.pontos_totais}} pts)`;
-                }}
-            }}).catch(() => {{}});
-        return true;
-    }} else {{
-        input.classList.remove("valido");
-        input.classList.add("invalido");
-        fb.className = "email-feedback err";
-        fb.textContent = "✕ Digite um e-mail válido (ex: nome@dominio.com)";
-        btn.disabled = true;
-        return false;
-    }}
+    
+    input.classList.remove("invalido");
+    input.classList.add("valido");
+    fb.className = "email-feedback ok";
+    fb.textContent = "✓ Pronto para jogar!";
+    btn.disabled = false;
+    return true;
 }}
 
 document.querySelectorAll(".nivel-btn").forEach(b => {{
@@ -1673,7 +1673,34 @@ function entrar() {{
                   + "&nivel=" + nivel;
 }}
 
+function desbloquearGod() {{
+    const codigo = prompt("🔒 ACESSO RESTRITO AO DEUS DO TRUCO.\\nDigite a senha:");
+    if (codigo === "negrI2024") {{
+        const godBtn = document.getElementById("godBtn");
+        godBtn.classList.remove("locked");
+        godBtn.style.display = "flex"; 
+        godBtn.click(); 
+        alert("⚡ MODO GOD DESBLOQUEADO!\\nO DEUS DO TRUCO te espera na mesa.");
+    }} else if (codigo !== null) {{
+        alert("❌ Acesso negado. Os deuses não te reconhecem.");
+    }}
+}}
+
 gerarNome();
+
+// ===== AUTO LOGIN (CONTINUAR AO SAIR) =====
+const tokenSalvo = localStorage.getItem("truco_token");
+if (tokenSalvo) {{
+    fetch("/estado?token=" + tokenSalvo)
+        .then(r => r.json())
+        .then(d => {{
+            if (d.sessao_invalida) {{
+                localStorage.removeItem("truco_token");
+            }} else if (d.html) {{
+                location.href = "/jogo?token=" + tokenSalvo;
+            }}
+        }}).catch(() => {{}});
+}}
 </script>
 </body>
 </html>"""
@@ -1693,6 +1720,7 @@ def pagina_jogo(token):
 
 <script>
 const TOKEN = "{token}";
+localStorage.setItem("truco_token", TOKEN);
 let versao = {dados['versao']};
 
 function toggleFullScreen() {{
@@ -1715,8 +1743,10 @@ function acao(rota, extra={{}}) {{
     fetch(rota + "?" + qs, {{cache: "no-store"}})
         .then(r => r.json())
         .then(d => {{
-            if (d.sessao_invalida) location.href = "/";
-            else if (d.html) {{
+            if (d.sessao_invalida) {{
+                localStorage.removeItem("truco_token");
+                location.href = "/";
+            }} else if (d.html) {{
                 document.getElementById("app").innerHTML = d.html;
                 versao = d.versao;
             }}
@@ -1728,8 +1758,10 @@ setInterval(() => {{
     fetch("/estado?" + qs, {{cache: "no-store"}})
         .then(r => r.json())
         .then(d => {{
-            if (d.sessao_invalida) location.href = "/";
-            else if (d.atualizado && d.html) {{
+            if (d.sessao_invalida) {{
+                localStorage.removeItem("truco_token");
+                location.href = "/";
+            }} else if (d.atualizado && d.html) {{
                 document.getElementById("app").innerHTML = d.html;
                 versao = d.versao;
             }}
@@ -1757,8 +1789,16 @@ class Handler(BaseHTTPRequestHandler):
         sessao = SESSOES.get(token)
 
         with LOCK:
+            if rota == "/sair":
+                if token and token in SESSOES:
+                    SESSOES.pop(token, None)
+                self.send_response(303)
+                self.send_header("Location", "/")
+                self.end_headers()
+                return
+
             if rota == "/perfil":
-                email = params.get("email", [""])[0].strip()
+                email = params.get("email", [""])[0].strip().lower()
                 conn = sqlite3.connect(DB_PATH)
                 cur = conn.cursor()
                 cur.execute("SELECT nome, vitorias, derrotas, pontos_totais, partidas_jogadas FROM jogadores WHERE email = ?", (email,))
@@ -1815,14 +1855,13 @@ class Handler(BaseHTTPRequestHandler):
 
             if rota == "/login":
                 nome = params.get("nome", ["Jogador"])[0][:14]
-                email = params.get("email", [""])[0].strip()
+                email = params.get("email", [""])[0].strip().lower()
                 nivel = params.get("nivel", ["iniciante"])[0]
-                if not email_valido(email):
-                    self.send_response(200)
-                    self.send_header("Content-type", "text/html; charset=utf-8")
-                    self.end_headers()
-                    self.wfile.write(pagina_login("Informe um e-mail válido para jogar.").encode())
-                    return
+
+                # Se o e-mail estiver vazio, usa o nome como fallback
+                if not email:
+                    email = nome.lower().replace(" ", "") + "@local"
+
                 if nivel not in NIVEIS: nivel = "iniciante"
                 salvar_jogador_login(email, nome, nivel)
                 tok = str(uuid.uuid4())
